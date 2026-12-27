@@ -161,7 +161,7 @@ fn check_new(new: &Path, version: Version, installed: &str) -> Result<(), String
     Ok(())
 }
 
-/// Runs `program --version` and reads the number at the end of what it says.
+/// Runs `program --version` and reads the number in what it says.
 fn asked_version(program: &Path) -> Result<Option<Version>, String> {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
@@ -196,7 +196,16 @@ fn asked_version(program: &Path) -> Result<Option<Version>, String> {
     if let Some(out) = child.stdout.take() {
         let _ = out.take(4096).read_to_string(&mut said);
     }
-    Ok(said.split_whitespace().last().and_then(parse_ver))
+    Ok(version_in(&said))
+}
+
+/// The version in an answer such as `tool 1.2.3` or `tool 1.2.3 (0a1b2c3d)`: the last word that is
+/// one. A word without a dot is none, it may be a build number.
+fn version_in(said: &str) -> Option<Version> {
+    said.split_whitespace()
+        .rev()
+        .filter(|word| word.contains('.'))
+        .find_map(parse_ver)
 }
 
 /// Writes every new file beside the old one, checks them all, then swaps them all.
@@ -366,6 +375,16 @@ mod tests {
         res.resize(0x200, 0);
         exe.extend(res);
         exe
+    }
+
+    #[test]
+    fn the_version_is_found_with_or_without_a_build_mark() {
+        let wanted = parse_ver("0.2.2");
+        for said in ["t1d 0.2.2\r\n", "t1d 0.2.2 (90b50fa1c5fc)\n", "t1d (12345678) v0.2.2"] {
+            assert_eq!(version_in(said), wanted, "{said}");
+        }
+        assert_eq!(version_in("t1d 7"), None);
+        assert_eq!(version_in(""), None);
     }
 
     #[test]
