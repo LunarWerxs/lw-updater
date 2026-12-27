@@ -269,46 +269,49 @@ fn make_runnable(_: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the new number on the entry in "Installed apps", if setup installed this copy here.
+/// Writes the new number on the entry in "Installed apps", if setup installed this copy here, for everybody or
+/// for one person.
 #[cfg(windows)]
 fn set_installed_version(key: &str, dir: &Path, version: &str) {
     use windows::Win32::System::Registry::{
-        HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
     };
     use windows::core::{HSTRING, w};
     let key = HSTRING::from(key);
-    let mut buf = [0u16; 1024];
-    let mut size = size_of_val(&buf) as u32;
-    // SAFETY: the names are null-terminated, and `size` is the size of `buf` in bytes.
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            &key,
-            w!("InstallLocation"),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    };
-    let folder = |s: &str| s.trim_end_matches('\\').to_lowercase();
-    let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
-    let there = String::from_utf16_lossy(&buf[..end]);
-    if read.is_err() || folder(&there) != folder(&dir.to_string_lossy()) {
-        return;
-    }
     let data: Vec<u16> = version.encode_utf16().chain([0]).collect();
-    // SAFETY: `data` is null-terminated, and its size in bytes includes that end.
-    let _ = unsafe {
-        RegSetKeyValueW(
-            HKEY_LOCAL_MACHINE,
-            &key,
-            w!("DisplayVersion"),
-            REG_SZ.0,
-            Some(data.as_ptr().cast()),
-            size_of_val(&data[..]) as u32,
-        )
-    };
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut buf = [0u16; 1024];
+        let mut size = size_of_val(&buf) as u32;
+        // SAFETY: the names are null-terminated, and `size` is the size of `buf` in bytes.
+        let read = unsafe {
+            RegGetValueW(
+                root,
+                &key,
+                w!("InstallLocation"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        let folder = |s: &str| s.trim_end_matches('\\').to_lowercase();
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+        let there = String::from_utf16_lossy(&buf[..end]);
+        if read.is_err() || folder(&there) != folder(&dir.to_string_lossy()) {
+            continue;
+        }
+        // SAFETY: `data` is null-terminated, and its size in bytes includes that end.
+        let _ = unsafe {
+            RegSetKeyValueW(
+                root,
+                &key,
+                w!("DisplayVersion"),
+                REG_SZ.0,
+                Some(data.as_ptr().cast()),
+                size_of_val(data.as_slice()) as u32,
+            )
+        };
+    }
 }
 
 #[cfg(not(windows))]
