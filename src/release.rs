@@ -97,7 +97,9 @@ pub fn on_release_path(cfg: &RepoConfig, url: &str) -> bool {
     if path.contains("..") || path.contains('@') || path.contains('\\') || path.contains('\0') {
         return false;
     }
-    format!("/{path}").starts_with(&cfg.release_download_prefix())
+    format!("/{path}")
+        .to_ascii_lowercase()
+        .starts_with(&cfg.release_download_prefix().to_ascii_lowercase())
 }
 
 /// Detect the **native** OS CPU architecture.
@@ -138,33 +140,80 @@ pub fn native_arch() -> &'static str {
     std::env::consts::ARCH
 }
 
-/// Candidate asset names for `(prefix, ver, os, arch)` in preference order.
-pub fn candidate_asset_names(prefix: &str, ver: &str, os: &str, arch: &str) -> Vec<String> {
-    match (os, arch) {
-        ("windows", "x86_64") => vec![
-            format!("{prefix}-Setup-{ver}.exe"),
+/// Kind of release asset expected by the caller's [`crate::ApplyMode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetKind {
+    /// Elevated installer executable (`{prefix}-Setup-{ver}[-arm64].exe`).
+    Setup,
+    /// Standalone executable for in-place `SelfSwap` (never `*-Setup-*`, never `.tar.gz`).
+    Standalone,
+}
+
+/// Candidate asset names for `(prefix, ver, os, arch, kind)` in preference order.
+pub fn candidate_asset_names_for_kind(
+    prefix: &str,
+    ver: &str,
+    os: &str,
+    arch: &str,
+    kind: AssetKind,
+) -> Vec<String> {
+    match (kind, os, arch) {
+        (AssetKind::Setup, "windows", "x86_64") => vec![format!("{prefix}-Setup-{ver}.exe")],
+        (AssetKind::Setup, "windows", "aarch64") => {
+            vec![format!("{prefix}-Setup-{ver}-arm64.exe")]
+        }
+        (AssetKind::Standalone, "windows", "x86_64") => vec![
             format!("{prefix}-win-x64-{ver}.exe"),
             format!("{prefix}-{ver}.exe"),
             format!("{prefix}.exe"),
         ],
-        ("windows", "aarch64") => vec![
-            format!("{prefix}-Setup-{ver}-arm64.exe"),
+        (AssetKind::Standalone, "windows", "aarch64") => vec![
             format!("{prefix}-win-arm64-{ver}.exe"),
             format!("{prefix}-{ver}-arm64.exe"),
             format!("{prefix}-arm64.exe"),
         ],
-        ("macos", "aarch64") => vec![
-            format!("{prefix}-macos-arm64-{ver}.tar.gz"),
-            format!("{prefix}-macos-universal-{ver}.app.tar.gz"),
-        ],
-        ("macos", "x86_64") => vec![
-            format!("{prefix}-macos-x64-{ver}.tar.gz"),
-            format!("{prefix}-macos-universal-{ver}.app.tar.gz"),
-        ],
-        ("linux", "x86_64") => vec![format!("{prefix}-linux-x64-{ver}.tar.gz")],
-        ("linux", "aarch64") => vec![format!("{prefix}-linux-arm64-{ver}.tar.gz")],
+        // Non-Windows archives (.tar.gz) are not extracted by SelfSwap yet, and ElevatedSetup
+        // is Windows-only.
         _ => Vec::new(),
     }
+}
+
+/// Candidate asset names for `(prefix, ver, os, arch)` across both setup and standalone kinds
+/// (used for read-only update availability checks when no specific `ApplyMode` is chosen).
+pub fn candidate_asset_names(prefix: &str, ver: &str, os: &str, arch: &str) -> Vec<String> {
+    let mut out = candidate_asset_names_for_kind(prefix, ver, os, arch, AssetKind::Setup);
+    out.extend(candidate_asset_names_for_kind(
+        prefix,
+        ver,
+        os,
+        arch,
+        AssetKind::Standalone,
+    ));
+    out
+}
+
+/// Pure parser for GitHub's `/releases/latest` JSON payload for an explicit `(os, arch, kind)`.
+pub fn release_from_json_for_kind(
+    cfg: &RepoConfig,
+    json: &Value,
+    os: &str,
+    arch: &str,
+    kind: AssetKind,
+) -> Option<ReleaseInfo> {
+    let raw_tag = json.get("tag_name")?.as_str()?;
+    let ver = parse_ver(raw_tag)?;
+    let tag = ver.to_string();
+    let assets = json.get("assets")?.as_array()?;
+
+    for candidate in candidate_asset_names_for_kind(cfg.asset_prefix, &tag, os, arch, kind) {
+        if let Some(asset) = extract_asset(cfg, assets, &candidate) {
+            return Some(ReleaseInfo {
+                version: tag,
+                asset,
+            });
+        }
+    }
+    None
 }
 
 /// Pure parser for GitHub's `/releases/latest` JSON payload for an explicit `(os, arch)`.
@@ -174,20 +223,8 @@ pub fn release_from_json_for_target(
     os: &str,
     arch: &str,
 ) -> Option<ReleaseInfo> {
-    let raw_tag = json.get("tag_name")?.as_str()?;
-    let ver = parse_ver(raw_tag)?;
-    let tag = ver.to_string();
-    let assets = json.get("assets")?.as_array()?;
-
-    for candidate in candidate_asset_names(cfg.asset_prefix, &tag, os, arch) {
-        if let Some(asset) = extract_asset(cfg, assets, &candidate) {
-            return Some(ReleaseInfo {
-                version: tag,
-                asset,
-            });
-        }
-    }
-    None
+    release_from_json_for_kind(cfg, json, os, arch, AssetKind::Setup)
+        .or_else(|| release_from_json_for_kind(cfg, json, os, arch, AssetKind::Standalone))
 }
 
 fn extract_asset(cfg: &RepoConfig, assets: &[Value], expected_name: &str) -> Option<ReleaseAsset> {
@@ -227,6 +264,34 @@ fn extract_asset(cfg: &RepoConfig, assets: &[Value], expected_name: &str) -> Opt
         sha256,
         sig_url,
     })
+}
+
+/// Fetch and parse the latest GitHub release for the current OS, native architecture, and
+/// explicit [`AssetKind`].
+pub fn fetch_latest_release_for_kind(
+    cfg: &RepoConfig,
+    current_ver: &str,
+    kind: AssetKind,
+) -> Result<ReleaseInfo, String> {
+    let user_agent = format!("{}/{}", cfg.repo, current_ver);
+    let bytes = https_get(
+        &cfg.releases_api_url(),
+        &user_agent,
+        true,
+        MAX_META_BYTES,
+        META_TIMEOUT_SECS,
+    )?;
+    let json: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("invalid release JSON: {e}"))?;
+    release_from_json_for_kind(cfg, &json, std::env::consts::OS, native_arch(), kind).ok_or_else(
+        || {
+            let what = match kind {
+                AssetKind::Setup => "installer",
+                AssetKind::Standalone => "standalone binary",
+            };
+            format!("no matching {what} asset with a valid sha256 digest found for this platform")
+        },
+    )
 }
 
 /// Fetch and parse the latest GitHub release for the current OS and native architecture.
@@ -270,6 +335,10 @@ mod tests {
         assert!(on_release_path(
             &TEST_CFG,
             "https://github.com/LunarWerxs/TestApp/releases/download/v1.2.3/TestApp.exe"
+        ));
+        assert!(on_release_path(
+            &TEST_CFG,
+            "https://github.com/lunarwerxs/testapp/releases/download/v1.2.3/TestApp.exe"
         ));
         assert!(!on_release_path(
             &TEST_CFG,
@@ -385,6 +454,98 @@ mod tests {
         let info =
             release_from_json_for_target(&TEST_CFG, &payload, "windows", "aarch64").unwrap();
         assert_eq!(info.asset.name, "TestApp-win-arm64-1.5.0.exe");
+    }
+
+    #[test]
+    fn selects_strict_asset_kind_for_mode() {
+        let base = "https://github.com/LunarWerxs/TestApp/releases/download/v2.1.0";
+        let both = json!({
+            "tag_name": "v2.1.0",
+            "assets": [
+                {
+                    "name": "TestApp-Setup-2.1.0.exe",
+                    "size": 2000,
+                    "digest": valid_sha(),
+                    "browser_download_url": format!("{base}/TestApp-Setup-2.1.0.exe")
+                },
+                {
+                    "name": "TestApp-win-x64-2.1.0.exe",
+                    "size": 1000,
+                    "digest": valid_sha(),
+                    "browser_download_url": format!("{base}/TestApp-win-x64-2.1.0.exe")
+                },
+                {
+                    "name": "TestApp-linux-x64-2.1.0.tar.gz",
+                    "size": 900,
+                    "digest": valid_sha(),
+                    "browser_download_url": format!("{base}/TestApp-linux-x64-2.1.0.tar.gz")
+                }
+            ]
+        });
+
+        // SelfSwap must pick standalone, never Setup.
+        let standalone =
+            release_from_json_for_kind(&TEST_CFG, &both, "windows", "x86_64", AssetKind::Standalone)
+                .unwrap();
+        assert_eq!(standalone.asset.name, "TestApp-win-x64-2.1.0.exe");
+
+        // ElevatedSetup must pick Setup, never standalone.
+        let setup =
+            release_from_json_for_kind(&TEST_CFG, &both, "windows", "x86_64", AssetKind::Setup)
+                .unwrap();
+        assert_eq!(setup.asset.name, "TestApp-Setup-2.1.0.exe");
+
+        // SelfSwap must never download Setup when no standalone exists.
+        let setup_only = json!({
+            "tag_name": "v2.1.0",
+            "assets": [
+                {
+                    "name": "TestApp-Setup-2.1.0.exe",
+                    "size": 2000,
+                    "digest": valid_sha(),
+                    "browser_download_url": format!("{base}/TestApp-Setup-2.1.0.exe")
+                }
+            ]
+        });
+        assert!(
+            release_from_json_for_kind(
+                &TEST_CFG,
+                &setup_only,
+                "windows",
+                "x86_64",
+                AssetKind::Standalone
+            )
+            .is_none()
+        );
+
+        // ElevatedSetup must never run standalone exe when no Setup exists.
+        let standalone_only = json!({
+            "tag_name": "v2.1.0",
+            "assets": [
+                {
+                    "name": "TestApp-win-x64-2.1.0.exe",
+                    "size": 1000,
+                    "digest": valid_sha(),
+                    "browser_download_url": format!("{base}/TestApp-win-x64-2.1.0.exe")
+                }
+            ]
+        });
+        assert!(
+            release_from_json_for_kind(
+                &TEST_CFG,
+                &standalone_only,
+                "windows",
+                "x86_64",
+                AssetKind::Setup
+            )
+            .is_none()
+        );
+
+        // SelfSwap must never select raw .tar.gz archives on Linux/macOS.
+        assert!(
+            release_from_json_for_kind(&TEST_CFG, &both, "linux", "x86_64", AssetKind::Standalone)
+                .is_none()
+        );
     }
 
     #[cfg(windows)]

@@ -119,14 +119,30 @@ pub fn classify_launch_failure(
 fn is_standard_user() -> bool {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
-        GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
-        TokenElevationTypeDefault,
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevation,
+        TokenElevationType, TokenElevationTypeDefault,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    // SAFETY: valid process token handle closed before return; exact-sized out buffer.
+    // SAFETY: valid process token handle closed before return; exact-sized out buffers.
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        // Short-circuit: already-elevated / UAC-disabled admin accounts also report
+        // `TokenElevationTypeDefault`, so check `TokenElevation` first.
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut elev_len = 0u32;
+        let elev_ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(core::ptr::addr_of_mut!(elev).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut elev_len,
+        )
+        .is_ok();
+        if elev_ok && elev.TokenIsElevated != 0 {
+            let _ = CloseHandle(token);
             return false;
         }
         let mut kind = TOKEN_ELEVATION_TYPE::default();
@@ -227,6 +243,13 @@ pub fn self_swap_exe(
     let staged = sibling_with_suffix(exe, ".new");
     fs::write(&staged, verified_bytes)
         .map_err(|e| format!("failed to write staged binary: {e}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("failed to mark staged binary executable: {e}"))?;
+    }
 
     #[cfg(windows)]
     {

@@ -19,7 +19,9 @@ pub use apply::{
 };
 pub use lock::InstallLock;
 pub use pending::{blocking_names, is_parked_image, multi_sz_entries, restart_blocker};
-pub use release::{ReleaseAsset, ReleaseInfo, RepoConfig, native_arch, on_release_path};
+pub use release::{
+    AssetKind, ReleaseAsset, ReleaseInfo, RepoConfig, native_arch, on_release_path,
+};
 pub use semver::{Version, is_newer, parse_ver};
 pub use verify::{
     StageError, VersionRefusal, check_version_binding, parse_sig_hex, pe_stamped_version,
@@ -92,6 +94,28 @@ impl std::fmt::Display for UpdateError {
 }
 
 impl std::error::Error for UpdateError {}
+
+/// Verify a downloaded `.sig` string against `signing_keys`, failing closed when
+/// `require_sig` is `true` (including when `signing_keys` is empty).
+pub(crate) fn verify_sig_payload(
+    require_sig: bool,
+    signing_keys: &[[u8; 32]],
+    bytes: &[u8],
+    sig_hex: &str,
+) -> Result<(), UpdateError> {
+    let sig_hex = sig_hex.trim();
+    if parse_sig_hex(sig_hex).is_none() {
+        return Err(UpdateError::Unverified(
+            "downloaded signature is malformed (expected 128 hex chars)".to_string(),
+        ));
+    }
+    if require_sig && !verify_signature_any(signing_keys, bytes, sig_hex) {
+        return Err(UpdateError::Unverified(
+            "Ed25519 signature verification failed".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 /// High-level hardened updater bound to a single [`RepoConfig`].
 #[derive(Debug, Clone, Copy)]
@@ -172,10 +196,23 @@ impl Updater {
         verify::sweep_stale_files(&stage_prefix);
 
         on_progress(UpdateProgress::Checking);
-        let info = release::fetch_latest_release(&self.cfg, current_ver)
+        let asset_kind = match mode {
+            ApplyMode::ElevatedSetup { .. } => AssetKind::Setup,
+            ApplyMode::SelfSwap => AssetKind::Standalone,
+        };
+        let info = release::fetch_latest_release_for_kind(&self.cfg, current_ver, asset_kind)
             .map_err(UpdateError::Failed)?;
         if !is_newer(&info.version, current_ver) {
             return Ok(None);
+        }
+
+        let lower_name = info.asset.name.to_ascii_lowercase();
+        if matches!(mode, ApplyMode::SelfSwap)
+            && (lower_name.ends_with(".tar.gz") || lower_name.ends_with(".zip"))
+        {
+            return Err(UpdateError::Failed(
+                "SelfSwap does not support archive releases; extract the binary first".to_string(),
+            ));
         }
 
         let require_sig = !self.cfg.unsigned_allowed();
@@ -228,21 +265,10 @@ impl Updater {
                     .map_err(|e| {
                         UpdateError::Unverified(format!("failed to download signature: {e}"))
                     })?;
-            let sig_hex = std::str::from_utf8(&sig_bytes).map(str::trim).map_err(|_| {
+            let sig_hex = std::str::from_utf8(&sig_bytes).map_err(|_| {
                 UpdateError::Unverified("downloaded signature is not valid UTF-8".to_string())
             })?;
-            if parse_sig_hex(sig_hex).is_none() {
-                return Err(UpdateError::Unverified(
-                    "downloaded signature is malformed (expected 128 hex chars)".to_string(),
-                ));
-            }
-            if !self.cfg.signing_keys.is_empty()
-                && !verify_signature_any(self.cfg.signing_keys, &bytes, sig_hex)
-            {
-                return Err(UpdateError::Unverified(
-                    "Ed25519 signature verification failed".to_string(),
-                ));
-            }
+            verify_sig_payload(require_sig, self.cfg.signing_keys, &bytes, sig_hex)?;
         }
 
         match mode {
@@ -364,5 +390,14 @@ mod tests {
         let err = UpdateError::Unverified("bad sig".to_string());
         let err_json = serde_json::to_string(&err).unwrap();
         assert!(err_json.contains("\"kind\":\"unverified\""));
+    }
+
+    #[test]
+    fn empty_signing_keys_fail_closed_even_with_128_hex_dummy_sig() {
+        let dummy_sig = "aa".repeat(64);
+        assert!(matches!(
+            verify_sig_payload(true, &[], b"MZ-payload", &dummy_sig),
+            Err(UpdateError::Unverified(_))
+        ));
     }
 }
