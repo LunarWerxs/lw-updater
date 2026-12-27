@@ -4,9 +4,11 @@
 //! check timestamps, or history in memory or SQLite.
 
 pub mod apply;
+pub mod daily;
 pub mod http;
 pub mod lock;
 pub mod pending;
+pub mod quiet;
 pub mod release;
 pub mod semver;
 pub mod verify;
@@ -19,6 +21,7 @@ pub use apply::{
 };
 pub use lock::InstallLock;
 pub use pending::{blocking_names, is_parked_image, multi_sz_entries, restart_blocker};
+pub use quiet::{Companion, waiting_version};
 pub use release::{
     AssetKind, ReleaseAsset, ReleaseInfo, RepoConfig, native_arch, on_release_path,
 };
@@ -215,61 +218,16 @@ impl Updater {
             ));
         }
 
-        let require_sig = !self.cfg.unsigned_allowed();
-        let sig_url = match (require_sig, info.asset.sig_url.as_deref()) {
-            (true, None) => {
-                return Err(UpdateError::Unverified(format!(
-                    "release v{} is missing its detached Ed25519 signature (.sig)",
-                    info.version
-                )));
-            }
-            (_, url) => url,
-        };
-
-        if !on_release_path(&self.cfg, &info.asset.url)
-            || sig_url.is_some_and(|u| !on_release_path(&self.cfg, u))
-        {
-            return Err(UpdateError::Unverified(
-                "release asset URL failed strict GitHub origin check".to_string(),
-            ));
-        }
-
-        let user_agent = format!("{}/{}", self.cfg.repo, current_ver);
-
         on_progress(UpdateProgress::Downloading {
             version: info.version.clone(),
             total_bytes: info.asset.size,
         });
-        let bytes = http::https_get(
-            &info.asset.url,
-            &user_agent,
-            false,
-            MAX_BINARY_BYTES,
-            DOWNLOAD_TIMEOUT_SECS,
-        )
-        .map_err(UpdateError::Failed)?;
-
+        let user_agent = format!("{}/{}", self.cfg.repo, current_ver);
+        let bytes = self.download_checked(&info, &user_agent)?;
+        let is_windows_exe = info.asset.name.to_ascii_lowercase().ends_with(".exe");
         on_progress(UpdateProgress::Verifying {
             version: info.version.clone(),
         });
-        let is_windows_exe = info.asset.name.to_ascii_lowercase().ends_with(".exe");
-        if !verify_binary_bytes(&bytes, &info.asset, is_windows_exe) {
-            return Err(UpdateError::Failed(
-                "downloaded binary failed size, header, or SHA-256 verification".to_string(),
-            ));
-        }
-
-        if let Some(sig_url) = sig_url {
-            let sig_bytes =
-                http::https_get(sig_url, &user_agent, false, MAX_SIG_BYTES, SIG_TIMEOUT_SECS)
-                    .map_err(|e| {
-                        UpdateError::Unverified(format!("failed to download signature: {e}"))
-                    })?;
-            let sig_hex = std::str::from_utf8(&sig_bytes).map_err(|_| {
-                UpdateError::Unverified("downloaded signature is not valid UTF-8".to_string())
-            })?;
-            verify_sig_payload(require_sig, self.cfg.signing_keys, &bytes, sig_hex)?;
-        }
 
         match mode {
             ApplyMode::ElevatedSetup { flags } => {
@@ -367,6 +325,61 @@ impl Updater {
                 Ok(Some(info.version))
             }
         }
+    }
+
+    /// Downloads a release file. What comes back is from our releases, whole, and signed by us.
+    fn download_checked(
+        &self,
+        info: &ReleaseInfo,
+        user_agent: &str,
+    ) -> Result<Vec<u8>, UpdateError> {
+        let require_sig = !self.cfg.unsigned_allowed();
+        let sig_url = match (require_sig, info.asset.sig_url.as_deref()) {
+            (true, None) => {
+                return Err(UpdateError::Unverified(format!(
+                    "release v{} is missing its detached Ed25519 signature (.sig)",
+                    info.version
+                )));
+            }
+            (_, url) => url,
+        };
+
+        if !on_release_path(&self.cfg, &info.asset.url)
+            || sig_url.is_some_and(|u| !on_release_path(&self.cfg, u))
+        {
+            return Err(UpdateError::Unverified(
+                "release asset URL failed strict GitHub origin check".to_string(),
+            ));
+        }
+
+        let bytes = http::https_get(
+            &info.asset.url,
+            user_agent,
+            false,
+            MAX_BINARY_BYTES,
+            DOWNLOAD_TIMEOUT_SECS,
+        )
+        .map_err(UpdateError::Failed)?;
+
+        let is_windows_exe = info.asset.name.to_ascii_lowercase().ends_with(".exe");
+        if !verify_binary_bytes(&bytes, &info.asset, is_windows_exe) {
+            return Err(UpdateError::Failed(
+                "downloaded binary failed size, header, or SHA-256 verification".to_string(),
+            ));
+        }
+
+        if let Some(sig_url) = sig_url {
+            let sig_bytes =
+                http::https_get(sig_url, user_agent, false, MAX_SIG_BYTES, SIG_TIMEOUT_SECS)
+                    .map_err(|e| {
+                        UpdateError::Unverified(format!("failed to download signature: {e}"))
+                    })?;
+            let sig_hex = std::str::from_utf8(&sig_bytes).map_err(|_| {
+                UpdateError::Unverified("downloaded signature is not valid UTF-8".to_string())
+            })?;
+            verify_sig_payload(require_sig, self.cfg.signing_keys, &bytes, sig_hex)?;
+        }
+        Ok(bytes)
     }
 }
 

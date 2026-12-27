@@ -214,13 +214,13 @@ pub fn launch_elevated_setup(_path: &Path, _flags: &str) -> Result<(), LaunchFai
     Err(LaunchFailure::Refused)
 }
 
-fn sibling_with_suffix(exe: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sibling_with_suffix(exe: &Path, suffix: &str) -> PathBuf {
     let mut name = exe.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
 }
 
-const PREV_SUFFIXES: [&str; 4] = [".prev", ".prev2", ".prev3", ".prev4"];
+pub(crate) const PREV_SUFFIXES: [&str; 4] = [".prev", ".prev2", ".prev3", ".prev4"];
 
 /// Best-effort cleanup of leftover `.prev*` and `.new` files beside `exe`.
 pub fn tidy_swap_leftovers(exe: &Path) {

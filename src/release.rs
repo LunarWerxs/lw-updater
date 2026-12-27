@@ -266,13 +266,8 @@ fn extract_asset(cfg: &RepoConfig, assets: &[Value], expected_name: &str) -> Opt
     })
 }
 
-/// Fetch and parse the latest GitHub release for the current OS, native architecture, and
-/// explicit [`AssetKind`].
-pub fn fetch_latest_release_for_kind(
-    cfg: &RepoConfig,
-    current_ver: &str,
-    kind: AssetKind,
-) -> Result<ReleaseInfo, String> {
+/// GitHub's answer about the latest release.
+pub fn fetch_latest_json(cfg: &RepoConfig, current_ver: &str) -> Result<Value, String> {
     let user_agent = format!("{}/{}", cfg.repo, current_ver);
     let bytes = https_get(
         &cfg.releases_api_url(),
@@ -281,8 +276,17 @@ pub fn fetch_latest_release_for_kind(
         MAX_META_BYTES,
         META_TIMEOUT_SECS,
     )?;
-    let json: Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("invalid release JSON: {e}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("invalid release JSON: {e}"))
+}
+
+/// Fetch and parse the latest GitHub release for the current OS, native architecture, and
+/// explicit [`AssetKind`].
+pub fn fetch_latest_release_for_kind(
+    cfg: &RepoConfig,
+    current_ver: &str,
+    kind: AssetKind,
+) -> Result<ReleaseInfo, String> {
+    let json = fetch_latest_json(cfg, current_ver)?;
     release_from_json_for_kind(cfg, &json, std::env::consts::OS, native_arch(), kind).ok_or_else(
         || {
             let what = match kind {
@@ -296,16 +300,7 @@ pub fn fetch_latest_release_for_kind(
 
 /// Fetch and parse the latest GitHub release for the current OS and native architecture.
 pub fn fetch_latest_release(cfg: &RepoConfig, current_ver: &str) -> Result<ReleaseInfo, String> {
-    let user_agent = format!("{}/{}", cfg.repo, current_ver);
-    let bytes = https_get(
-        &cfg.releases_api_url(),
-        &user_agent,
-        true,
-        MAX_META_BYTES,
-        META_TIMEOUT_SECS,
-    )?;
-    let json: Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("invalid release JSON: {e}"))?;
+    let json = fetch_latest_json(cfg, current_ver)?;
     release_from_json_for_target(cfg, &json, std::env::consts::OS, native_arch()).ok_or_else(|| {
         "no matching release asset with a valid sha256 digest found for this platform".to_string()
     })

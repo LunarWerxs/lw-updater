@@ -1,6 +1,6 @@
 [package]
 name = "lw-updater"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Shared hardened one-click auto-updater (Ed25519 + SHA-256 + PE version binding + PendingFileRenameOperations + locked staging) for LunarWerx Rust desktop apps."
@@ -17,6 +17,7 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

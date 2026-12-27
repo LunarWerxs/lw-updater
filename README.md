@@ -16,6 +16,8 @@ Shared hardened one-click updater crate for LunarWerx Rust desktop apps.
 - **Two apply modes**:
   - `ApplyMode::ElevatedSetup { flags }` — silent elevated Inno/NSIS setup via `ShellExecuteW("runas")`, keeping the read-only staging lock and mutex held on success.
   - `ApplyMode::SelfSwap` — safe rename-aside (`.prev`) swap + relaunch for standalone/portable/user-dir executables, with `can_write_install_dir()` helper for automatic selection.
+- **Installing by itself**: `install_quietly()` puts a new version (and its command line tool) in place while copies run. They carry on; `waiting_version()` tells them that the next start is a newer one. A new file has to answer `--version` before the old one gives way.
+- **Program Files**: `daily::start()` has Windows run the program once a day with the rights to update itself, so nobody is asked. It refuses a program that ordinary users could change.
 
 ## License
 
