@@ -33,6 +33,7 @@ pub fn is_protected(exe: &Path) -> bool {
         })
 }
 
+#[cfg(any(windows, test))]
 fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -42,6 +43,7 @@ fn escaped(text: &str) -> String {
 
 /// The task as Windows wants it. A PC that was off at the time looks soon after it is on again,
 /// and not every PC looks at the same minute.
+#[cfg(any(windows, test))]
 fn task_xml(exe: &str, args: &str, about: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>

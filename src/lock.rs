@@ -50,6 +50,11 @@ impl InstallLock {
     }
 }
 
+#[cfg(not(windows))]
+impl Drop for InstallLock {
+    fn drop(&mut self) {}
+}
+
 #[cfg(windows)]
 impl Drop for InstallLock {
     fn drop(&mut self) {

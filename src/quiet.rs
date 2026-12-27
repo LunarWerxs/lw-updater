@@ -2,7 +2,7 @@
 //! copies may be running. They carry on as they are, and the next start is the new version.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -28,8 +28,54 @@ pub struct Companion {
 
 /// The version of the program file on disk, when it is newer than the copy that runs.
 pub fn waiting_version(exe: &Path, running: &str) -> Option<String> {
-    let on_disk = pe_stamped_version(exe)?;
+    let on_disk = version_in_file(exe)?;
     (on_disk > parse_ver(running)?).then(|| on_disk.to_string())
+}
+
+/// The version stamp as it is in the file. Windows' own call answers for the copy in memory when a
+/// program asks about its own path, also after another file has taken its place there.
+fn version_in_file(exe: &Path) -> Option<Version> {
+    let mut file = fs::File::open(exe).ok()?;
+    let resources = resource_section(&mut file)?;
+    // `VS_VERSIONINFO`: three words, this name, two bytes of padding, then the fixed part.
+    let mut head: Vec<u8> = "VS_VERSION_INFO\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    head.extend([0, 0, 0xBD, 0x04, 0xEF, 0xFE]);
+    let at = resources.windows(head.len()).position(|w| w == head)? + head.len() + 4;
+    let word = |i: usize| -> Option<u32> {
+        let b = resources.get(at + i..at + i + 2)?;
+        Some(u32::from(u16::from_le_bytes([b[0], b[1]])))
+    };
+    Some(Version(word(2)?, word(0)?, word(6)?))
+}
+
+/// The resources of a Windows program (`.rsrc`).
+fn resource_section(file: &mut fs::File) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    file.by_ref().take(4096).read_to_end(&mut head).ok()?;
+    let word = |at: usize| {
+        Some(usize::from(u16::from_le_bytes(
+            head.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    let long = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    let pe = long(0x3C)? as usize;
+    if head.get(pe..pe + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let sections = pe + 24 + word(pe + 20)?;
+    let section = (0..word(pe + 6)?)
+        .map(|n| sections + n * 40)
+        .find(|&at| head.get(at..at + 8) == Some(b".rsrc\0\0\0".as_slice()))?;
+    file.seek(SeekFrom::Start(u64::from(long(section + 20)?)))
+        .ok()?;
+    let mut resources = Vec::new();
+    file.take(u64::from(long(section + 16)?))
+        .read_to_end(&mut resources)
+        .ok()?;
+    Some(resources)
 }
 
 impl Updater {
@@ -52,7 +98,7 @@ impl Updater {
         let Some(_lock) = InstallLock::try_take(cfg.mutex_name) else {
             return Err(UpdateError::InProgress);
         };
-        let installed = pe_stamped_version(exe).map_or(running.to_string(), |v| v.to_string());
+        let installed = version_in_file(exe).map_or(running.to_string(), |v| v.to_string());
 
         let json = release::fetch_latest_json(cfg, running).map_err(UpdateError::Failed)?;
         let main = find(cfg, &json, cfg.asset_prefix)?;
@@ -286,6 +332,52 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    /// As much of a Windows program as carries a version stamp.
+    fn stamped(major: u16, minor: u16, patch: u16) -> Vec<u8> {
+        let mut exe = vec![0u8; 0x400];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3C] = 0x80;
+        exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        exe[0x86] = 2; // sections
+        exe[0x94] = 0xF0; // optional header
+        let at = 0x80 + 24 + 0xF0;
+        exe[at..at + 5].copy_from_slice(b".text");
+        exe[at + 40..at + 45].copy_from_slice(b".rsrc");
+        exe[at + 56..at + 60].copy_from_slice(&0x200u32.to_le_bytes());
+        exe[at + 60..at + 64].copy_from_slice(&0x400u32.to_le_bytes());
+        let mut res = vec![7u8; 0x40];
+        res.extend([0x5C, 3, 0x34, 0, 0, 0]);
+        res.extend(
+            "VS_VERSION_INFO\0"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        res.extend([0, 0]);
+        res.extend(0xFEEF_04BDu32.to_le_bytes());
+        res.extend(0x0001_0000u32.to_le_bytes());
+        for w in [minor, major, 0, patch] {
+            res.extend(w.to_le_bytes());
+        }
+        res.resize(0x200, 0);
+        exe.extend(res);
+        exe
+    }
+
+    #[test]
+    fn the_version_is_read_from_the_file_itself() {
+        let dir = folder("stamp");
+        let app = dir.join("app.exe");
+        fs::write(&app, stamped(9, 10, 11)).unwrap();
+        assert_eq!(version_in_file(&app), Some(Version(9, 10, 11)));
+        assert_eq!(waiting_version(&app, "9.10.10").as_deref(), Some("9.10.11"));
+        assert_eq!(waiting_version(&app, "9.10.11"), None);
+        for bad in [&b""[..], b"MZ", &stamped(1, 2, 3)[..0x430], &[0xFF; 5000]] {
+            fs::write(&app, bad).unwrap();
+            assert_eq!(version_in_file(&app), None);
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
