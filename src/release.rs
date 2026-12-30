@@ -77,6 +77,14 @@ pub struct ReleaseInfo {
     pub asset: ReleaseAsset,
 }
 
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    if s.len() < prefix.len() {
+        return None;
+    }
+    let (head, tail) = s.split_at(prefix.len());
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
+}
+
 /// Strictly locks downloads to `https://github.com/{owner}/{repo}/releases/download/...`.
 ///
 /// Rejects non-HTTPS schemes, foreign hosts, userinfo (`@`), backslashes, and `..` traversal.
@@ -97,9 +105,11 @@ pub fn on_release_path(cfg: &RepoConfig, url: &str) -> bool {
     if path.contains("..") || path.contains('@') || path.contains('\\') || path.contains('\0') {
         return false;
     }
-    format!("/{path}")
-        .to_ascii_lowercase()
-        .starts_with(&cfg.release_download_prefix().to_ascii_lowercase())
+    strip_prefix_ignore_ascii_case(path.as_bytes(), cfg.owner.as_bytes())
+        .and_then(|r| strip_prefix_ignore_ascii_case(r, b"/"))
+        .and_then(|r| strip_prefix_ignore_ascii_case(r, cfg.repo.as_bytes()))
+        .and_then(|r| strip_prefix_ignore_ascii_case(r, b"/releases/download/"))
+        .is_some()
 }
 
 /// Detect the **native** OS CPU architecture.
@@ -409,7 +419,9 @@ mod tests {
                 }
             ]
         });
-        assert!(release_from_json_for_target(&TEST_CFG, &bad_digest, "windows", "x86_64").is_none());
+        assert!(
+            release_from_json_for_target(&TEST_CFG, &bad_digest, "windows", "x86_64").is_none()
+        );
 
         // Foreign sig URL is dropped (treated as unsigned).
         let foreign_sig = json!({
@@ -446,8 +458,7 @@ mod tests {
                 }
             ]
         });
-        let info =
-            release_from_json_for_target(&TEST_CFG, &payload, "windows", "aarch64").unwrap();
+        let info = release_from_json_for_target(&TEST_CFG, &payload, "windows", "aarch64").unwrap();
         assert_eq!(info.asset.name, "TestApp-win-arm64-1.5.0.exe");
     }
 
@@ -479,9 +490,14 @@ mod tests {
         });
 
         // SelfSwap must pick standalone, never Setup.
-        let standalone =
-            release_from_json_for_kind(&TEST_CFG, &both, "windows", "x86_64", AssetKind::Standalone)
-                .unwrap();
+        let standalone = release_from_json_for_kind(
+            &TEST_CFG,
+            &both,
+            "windows",
+            "x86_64",
+            AssetKind::Standalone,
+        )
+        .unwrap();
         assert_eq!(standalone.asset.name, "TestApp-win-x64-2.1.0.exe");
 
         // ElevatedSetup must pick Setup, never standalone.
@@ -549,7 +565,13 @@ mod tests {
         use windows::Win32::System::SystemInformation::{
             PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_ARCHITECTURE_ARM64,
         };
-        assert_eq!(arch_from_native(PROCESSOR_ARCHITECTURE_ARM64, "x86_64"), "aarch64");
-        assert_eq!(arch_from_native(PROCESSOR_ARCHITECTURE_AMD64, "x86_64"), "x86_64");
+        assert_eq!(
+            arch_from_native(PROCESSOR_ARCHITECTURE_ARM64, "x86_64"),
+            "aarch64"
+        );
+        assert_eq!(
+            arch_from_native(PROCESSOR_ARCHITECTURE_AMD64, "x86_64"),
+            "x86_64"
+        );
     }
 }

@@ -25,16 +25,27 @@ pub fn sha256_hex(data: &[u8]) -> String {
     s
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Parse a 128-character hex string (case-insensitive, surrounding whitespace trimmed) into a
 /// raw 64-byte Ed25519 signature.
 pub fn parse_sig_hex(sig_hex: &str) -> Option<[u8; 64]> {
-    let s = sig_hex.trim();
-    if s.len() != 128 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let s = sig_hex.trim().as_bytes();
+    if s.len() != 128 {
         return None;
     }
     let mut out = [0u8; 64];
     for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+        let hi = hex_nibble(s[i * 2])?;
+        let lo = hex_nibble(s[i * 2 + 1])?;
+        *byte = (hi << 4) | lo;
     }
     Some(out)
 }
@@ -133,7 +144,10 @@ impl std::fmt::Display for VersionRefusal {
                 "binary version {stamped} does not match advertised release {advertised}"
             ),
             Self::NotNewer { stamped, current } => {
-                write!(f, "binary version {stamped} is not newer than current {current}")
+                write!(
+                    f,
+                    "binary version {stamped} is not newer than current {current}"
+                )
             }
         }
     }
@@ -185,7 +199,10 @@ impl std::fmt::Display for StageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Write(detail) => write!(f, "{detail}"),
-            Self::Reverify => write!(f, "staged file failed re-verification through locked handle"),
+            Self::Reverify => write!(
+                f,
+                "staged file failed re-verification through locked handle"
+            ),
         }
     }
 }
@@ -334,7 +351,11 @@ mod tests {
             &format!("  {}\n", sig_backup.to_ascii_uppercase())
         ));
         assert!(!verify_signature_any(&ring, payload, &sig_stranger));
-        assert!(!verify_signature_any(&ring, b"MZ-tampered-bytes", &sig_primary));
+        assert!(!verify_signature_any(
+            &ring,
+            b"MZ-tampered-bytes",
+            &sig_primary
+        ));
         assert!(!verify_signature_any(&ring, payload, "deadbeef"));
         assert!(!verify_signature_any(&[], payload, &sig_primary));
     }
