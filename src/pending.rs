@@ -70,7 +70,10 @@ fn reg_read_string(subkey: &str, value_name: &str) -> Option<String> {
     use windows::core::PCWSTR;
 
     let key_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-    let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let val_w: Vec<u16> = value_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut size: u32 = 0;
     // SAFETY: NUL-terminated strings; null data pointer queries required byte size.
     let status = unsafe {
@@ -118,7 +121,10 @@ fn reg_read_multi_sz(subkey: &str, value_name: &str) -> Vec<String> {
     use windows::core::PCWSTR;
 
     let key_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-    let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let val_w: Vec<u16> = value_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut size: u32 = 0;
     // SAFETY: NUL-terminated strings; null data pointer queries required byte size.
     let status = unsafe {

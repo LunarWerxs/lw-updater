@@ -33,7 +33,10 @@ pub fn can_write_install_dir(dir: &Path) -> bool {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let probe = dir.join(format!(".lw-updater-write-probe-{}-{nonce}", std::process::id()));
+    let probe = dir.join(format!(
+        ".lw-updater-write-probe-{}-{nonce}",
+        std::process::id()
+    ));
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -310,14 +313,38 @@ mod tests {
 
     #[test]
     fn classifies_launch_failures_accurately() {
-        assert_eq!(classify_launch_failure(5, 1223, false, false), LaunchFailure::Cancelled);
-        assert_eq!(classify_launch_failure(5, 1223, false, true), LaunchFailure::NeedsAdmin);
-        assert_eq!(classify_launch_failure(5, 0, true, false), LaunchFailure::AvRemoved);
-        assert_eq!(classify_launch_failure(2, 0, false, false), LaunchFailure::AvRemoved);
-        assert_eq!(classify_launch_failure(5, 225, false, false), LaunchFailure::AvRemoved);
-        assert_eq!(classify_launch_failure(5, 0, false, false), LaunchFailure::Refused);
-        assert_eq!(classify_launch_failure(26, 0, false, false), LaunchFailure::Share);
-        assert_eq!(classify_launch_failure(31, 0, false, false), LaunchFailure::Other(31));
+        assert_eq!(
+            classify_launch_failure(5, 1223, false, false),
+            LaunchFailure::Cancelled
+        );
+        assert_eq!(
+            classify_launch_failure(5, 1223, false, true),
+            LaunchFailure::NeedsAdmin
+        );
+        assert_eq!(
+            classify_launch_failure(5, 0, true, false),
+            LaunchFailure::AvRemoved
+        );
+        assert_eq!(
+            classify_launch_failure(2, 0, false, false),
+            LaunchFailure::AvRemoved
+        );
+        assert_eq!(
+            classify_launch_failure(5, 225, false, false),
+            LaunchFailure::AvRemoved
+        );
+        assert_eq!(
+            classify_launch_failure(5, 0, false, false),
+            LaunchFailure::Refused
+        );
+        assert_eq!(
+            classify_launch_failure(26, 0, false, false),
+            LaunchFailure::Share
+        );
+        assert_eq!(
+            classify_launch_failure(31, 0, false, false),
+            LaunchFailure::Other(31)
+        );
     }
 
     #[test]

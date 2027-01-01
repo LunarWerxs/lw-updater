@@ -22,9 +22,7 @@ pub use apply::{
 pub use lock::InstallLock;
 pub use pending::{blocking_names, is_parked_image, multi_sz_entries, restart_blocker};
 pub use quiet::{Companion, waiting_version};
-pub use release::{
-    AssetKind, ReleaseAsset, ReleaseInfo, RepoConfig, native_arch, on_release_path,
-};
+pub use release::{AssetKind, ReleaseAsset, ReleaseInfo, RepoConfig, native_arch, on_release_path};
 pub use semver::{Version, is_newer, parse_ver};
 pub use verify::{
     StageError, VersionRefusal, check_version_binding, parse_sig_hex, pe_stamped_version,
@@ -150,8 +148,8 @@ impl Updater {
                 current: current_ver.to_string(),
             });
         }
-        let info = release::fetch_latest_release(&self.cfg, current_ver)
-            .map_err(UpdateError::Failed)?;
+        let info =
+            release::fetch_latest_release(&self.cfg, current_ver).map_err(UpdateError::Failed)?;
         if is_newer(&info.version, current_ver) {
             Ok(UpdateStatus::Available {
                 current: current_ver.to_string(),
@@ -316,8 +314,8 @@ impl Updater {
                     .ok_or_else(|| UpdateError::Failed("invalid release version".to_string()))?;
                 let exe = std::env::current_exe()
                     .map_err(|e| UpdateError::Failed(format!("cannot locate current exe: {e}")))?;
-                let prev = apply::self_swap_exe(&exe, &bytes, expected)
-                    .map_err(UpdateError::Failed)?;
+                let prev =
+                    apply::self_swap_exe(&exe, &bytes, expected).map_err(UpdateError::Failed)?;
                 if let Err(e) = relaunch_updated(&exe, &["--updated", &info.version]) {
                     let _ = apply::put_back_exe(&exe, &prev);
                     return Err(UpdateError::Failed(e));

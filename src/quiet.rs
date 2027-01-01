@@ -380,7 +380,11 @@ mod tests {
     #[test]
     fn the_version_is_found_with_or_without_a_build_mark() {
         let wanted = parse_ver("0.2.2");
-        for said in ["t1d 0.2.2\r\n", "t1d 0.2.2 (90b50fa1c5fc)\n", "t1d (12345678) v0.2.2"] {
+        for said in [
+            "t1d 0.2.2\r\n",
+            "t1d 0.2.2 (90b50fa1c5fc)\n",
+            "t1d (12345678) v0.2.2",
+        ] {
             assert_eq!(version_in(said), wanted, "{said}");
         }
         assert_eq!(version_in("t1d 7"), None);
